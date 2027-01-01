@@ -33,6 +33,7 @@
 #include "wlr_end.hpp"
 
 #include "rendervulkan.hpp"
+#include "linear_scanout_pitch.h"
 #include "main.hpp"
 #include "steamcompmgr.hpp"
 #include "log.hpp"
@@ -2391,6 +2392,55 @@ bool CVulkanTexture::BInit( uint32_t width, uint32_t height, uint32_t depth, uin
 	if (res != VK_SUCCESS) {
 		vk_errorf( res, "vkCreateImage failed" );
 		return false;
+	}
+
+	if ( flags.bFlippable && !pDMA && tiling == VK_IMAGE_TILING_DRM_FORMAT_MODIFIER_EXT )
+	{
+		assert( g_device.vk.GetImageDrmFormatModifierPropertiesEXT != nullptr );
+
+		VkImageDrmFormatModifierPropertiesEXT imgModifierProps = {
+			.sType = VK_STRUCTURE_TYPE_IMAGE_DRM_FORMAT_MODIFIER_PROPERTIES_EXT,
+		};
+		if ( g_device.vk.GetImageDrmFormatModifierPropertiesEXT( g_device.device(), m_vkImage, &imgModifierProps ) == VK_SUCCESS &&
+		     imgModifierProps.drmFormatModifier == DRM_FORMAT_MOD_LINEAR &&
+		     DRMModifierProps.count( m_format ) > 0 &&
+		     DRMModifierProps[ m_format ].count( DRM_FORMAT_MOD_LINEAR ) > 0 )
+		{
+			const uint32_t uPlaneCount = DRMModifierProps[ m_format ][ DRM_FORMAT_MOD_LINEAR ].drmFormatModifierPlaneCount;
+			const VkImageSubresource subresource = {
+				.aspectMask = VK_IMAGE_ASPECT_MEMORY_PLANE_0_BIT_EXT,
+			};
+			VkSubresourceLayout subresourceLayout = {};
+			g_device.vk.GetImageSubresourceLayout( g_device.device(), m_vkImage, &subresource, &subresourceLayout );
+
+			uint64_t ulAlignedPitch = 0;
+			if ( NeedsLinearScanoutPitchAlignment( imgModifierProps.drmFormatModifier, uPlaneCount, subresourceLayout.rowPitch, &ulAlignedPitch ) )
+			{
+				modifierPlaneLayouts[0] = BuildExplicitLinearModifierLayout( subresourceLayout.offset, ulAlignedPitch );
+				modifierInfo = {
+					.sType = VK_STRUCTURE_TYPE_IMAGE_DRM_FORMAT_MODIFIER_EXPLICIT_CREATE_INFO_EXT,
+					.drmFormatModifier = DRM_FORMAT_MOD_LINEAR,
+					.drmFormatModifierPlaneCount = 1,
+					.pPlaneLayouts = modifierPlaneLayouts,
+				};
+
+				if ( SwapModifierListForExplicit( imageInfo, modifierListInfo, modifierInfo ) )
+				{
+					VkImage alignedImage = VK_NULL_HANDLE;
+					VkResult alignedRes = g_device.vk.CreateImage( g_device.device(), &imageInfo, nullptr, &alignedImage );
+					if ( alignedRes == VK_SUCCESS )
+					{
+						g_device.vk.DestroyImage( g_device.device(), m_vkImage, nullptr );
+						m_vkImage = alignedImage;
+					}
+					else
+					{
+						vk_log.debugf( "Failed to recreate linear flippable image with %" PRIu64 "-byte aligned pitch (%" PRIu64 " -> %" PRIu64 "): %d",
+							kLinearScanoutPitchAlignment, uint64_t(subresourceLayout.rowPitch), ulAlignedPitch, alignedRes );
+					}
+				}
+			}
+		}
 	}
 	
 	VkMemoryRequirements memRequirements;
