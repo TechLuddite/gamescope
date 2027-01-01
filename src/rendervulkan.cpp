@@ -195,6 +195,7 @@ struct wsi_memory_allocate_info {
     VkStructureType sType;
     const void *pNext;
     bool implicit_sync;
+    bool dma_buf_sync_file;
 };
 
 // DRM doesn't always have 32bit floating point formats, so add our own if necessary
@@ -2419,6 +2420,8 @@ bool CVulkanTexture::BInit( uint32_t width, uint32_t height, uint32_t depth, uin
 			memory_wsi_info = {
 				.sType = VK_STRUCTURE_TYPE_WSI_MEMORY_ALLOCATE_INFO_MESA,
 				.pNext = std::exchange(allocInfo.pNext, &memory_wsi_info),
+				.implicit_sync = GetBackend()->UsesImplicitSync(),
+				.dma_buf_sync_file = false,
 			};
 		}
 

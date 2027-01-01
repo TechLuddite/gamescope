@@ -368,6 +368,10 @@ namespace gamescope
         virtual bool IsSessionBased() const = 0;
 
         virtual bool SupportsExplicitSync() const = 0;
+        virtual bool UsesImplicitSync() const
+        {
+            return false;
+        }
 
         virtual bool SupportsScreenSleep() const
         {

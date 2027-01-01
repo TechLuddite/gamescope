@@ -6,6 +6,7 @@
 #include "edid.h"
 #include "Utils/Defer.h"
 #include "Utils/Algorithm.h"
+#include "Utils/CompositePool.h"
 #include "convar.h"
 #include "refresh_rate.h"
 #include "waitable.h"
@@ -216,7 +217,7 @@ namespace gamescope
 
         uint32_t GetScale() const;
 
-        void Present( std::optional<WaylandPlaneState> oState );
+        void Present( std::optional<WaylandPlaneState> oState, CWaylandFb *pFb = nullptr );
         void Present( const FrameInfo_t::Layer_t *pLayer );
 
         void CommitLibDecor( libdecor_configuration *pConfiguration );
@@ -474,6 +475,8 @@ namespace gamescope
 
         friend CWaylandPlane;
 
+        Rc<CVulkanTexture> AcquireCompositeTarget();
+
         BackendConnectorHDRInfo m_HDRInfo{};
         uint32_t m_uReferenceLuminance = 203;
         uint32_t m_uMaxTargetLuminance = 203;
@@ -484,6 +487,10 @@ namespace gamescope
 
         // One backing plane plus every layer steamcompmgr can hand us.
         CWaylandPlane m_Planes[k_nMaxLayers + 1];
+        static constexpr size_t k_uMaxCompositeImages = 4;
+        std::vector<PrivateRc<CVulkanTexture>> m_pCompositeImages;
+        CompositePool m_CompositePool;
+        bool m_bWarnedCompositeExhaustion = false;
         bool m_bVisible = true;
         std::atomic<bool> m_bDesiredFullscreenState = { false };
 
@@ -498,6 +505,7 @@ namespace gamescope
 
         void OnCompositorAcquire();
         void OnCompositorRelease();
+        bool IsCompositorAcquired() const { return m_bCompositorAcquired; }
 
         wl_buffer *GetHostBuffer() const { return m_pHostBuffer; }
         wlr_buffer *GetClientBuffer() const { return m_pClientBuffer; }
@@ -705,6 +713,7 @@ namespace gamescope
 
         virtual bool IsSessionBased() const override;
         virtual bool SupportsExplicitSync() const override;
+        virtual bool UsesImplicitSync() const override { return true; }
 
         virtual bool IsPaused() const override;
         virtual bool IsVisible() const override;
@@ -748,6 +757,7 @@ namespace gamescope
         libdecor *GetLibDecor() const { return m_pLibDecor; }
 
         void UpdateFullscreenState();
+        bool DispatchEvents( int nTimeoutMs );
 
         WaylandOutputInfo *GetOutputInfo( wl_output *pOutput )
         {
@@ -1084,6 +1094,81 @@ namespace gamescope
         }
     }
 
+    Rc<CVulkanTexture> CWaylandConnector::AcquireCompositeTarget()
+    {
+        if ( g_nOutputWidth <= 0 || g_nOutputHeight <= 0 || g_output.uOutputFormat == DRM_FORMAT_INVALID )
+            return nullptr;
+
+        const uint32_t uWidth = uint32_t( g_nOutputWidth );
+        const uint32_t uHeight = uint32_t( g_nOutputHeight );
+
+        if ( !m_pCompositeImages.empty() )
+        {
+            if ( m_pCompositeImages[0]->width() != uWidth ||
+                 m_pCompositeImages[0]->height() != uHeight ||
+                 m_pCompositeImages[0]->drmFormat() != g_output.uOutputFormat )
+            {
+                m_pCompositeImages.clear();
+                m_CompositePool.Reset();
+            }
+        }
+
+        auto FindFree = [&]() -> Rc<CVulkanTexture>
+        {
+            std::optional<size_t> oIndex = m_CompositePool.SelectFree( m_pCompositeImages.size(), [&]( size_t i )
+            {
+                CWaylandFb *pFb = static_cast<CWaylandFb *>( m_pCompositeImages[i]->GetBackendFb() );
+                return pFb && pFb->IsCompositorAcquired();
+            } );
+            return oIndex ? Rc<CVulkanTexture>( m_pCompositeImages[*oIndex] ) : nullptr;
+        };
+
+        // Drain pending wl_buffer.release events before picking or growing the pool.
+        m_pBackend->DispatchEvents( 0 );
+
+        if ( Rc<CVulkanTexture> pFree = FindFree() )
+            return pFree;
+
+        if ( m_pCompositeImages.size() < k_uMaxCompositeImages )
+        {
+            PrivateRc<CVulkanTexture> pTexture = new CVulkanTexture();
+
+            CVulkanTexture::createFlags imageFlags;
+            imageFlags.bFlippable = true;
+            imageFlags.bStorage = true;
+            imageFlags.bTransferSrc = true;
+            imageFlags.bSampled = true;
+            imageFlags.bOutputImage = true;
+
+            if ( pTexture->BInit( uWidth, uHeight, 1u, g_output.uOutputFormat, imageFlags ) )
+            {
+                m_pCompositeImages.push_back( std::move( pTexture ) );
+                return m_pCompositeImages.back();
+            }
+
+            if ( m_pCompositeImages.empty() )
+                return nullptr;
+        }
+
+        // All composite images are still held by the host compositor; wait for wl_buffer.release.
+        const uint64_t ulDeadline = get_time_in_nanos() + 100'000'000ull;
+        for ( ;; )
+        {
+            const uint64_t ulNow = get_time_in_nanos();
+            if ( ulNow >= ulDeadline )
+                break;
+
+            const int nRemainingMs = std::max<int>( 1, int( ( ulDeadline - ulNow + 999'999ull ) / 1'000'000ull ) );
+            if ( !m_pBackend->DispatchEvents( nRemainingMs ) )
+                return nullptr;
+
+            if ( Rc<CVulkanTexture> pFree = FindFree() )
+                return pFree;
+        }
+
+        return nullptr;
+    }
+
     int CWaylandConnector::Present( const FrameInfo_t *pFrameInfo, bool bAsync )
     {
         UpdateFullscreenState();
@@ -1157,7 +1242,17 @@ namespace gamescope
             }
             else
             {
-                std::optional oCompositeResult = vulkan_composite( (FrameInfo_t *)pFrameInfo, nullptr, false );
+                Rc<CVulkanTexture> pCompositeTarget = AcquireCompositeTarget();
+                if ( !pCompositeTarget )
+                {
+                    if ( !std::exchange( m_bWarnedCompositeExhaustion, true ) )
+                        xdg_log.warnf( "No free composite image available, skipping frame" );
+                    force_repaint();
+                    return 0;
+                }
+                m_bWarnedCompositeExhaustion = false;
+
+                std::optional oCompositeResult = vulkan_composite( (FrameInfo_t *)pFrameInfo, nullptr, false, pCompositeTarget );
 
                 if ( !oCompositeResult )
                 {
@@ -1173,7 +1268,7 @@ namespace gamescope
                 compositeLayer.opacity = 1.0;
                 compositeLayer.zpos = g_zposBase;
 
-                compositeLayer.tex = vulkan_get_last_output_image( false, false );
+                compositeLayer.tex = pCompositeTarget;
                 compositeLayer.applyColorMgmt = false;
 
                 compositeLayer.filter = GamescopeUpscaleFilter::NEAREST;
@@ -1481,7 +1576,7 @@ namespace gamescope
         return m_uFractionalScale;
     }
 
-    void CWaylandPlane::Present( std::optional<WaylandPlaneState> oState )
+    void CWaylandPlane::Present( std::optional<WaylandPlaneState> oState, CWaylandFb *pFb )
     {
         {
             std::unique_lock lock( m_PlaneStateLock );
@@ -1640,6 +1735,9 @@ namespace gamescope
 
             m_bHasAttachedBuffer = true;
 
+            if ( pFb )
+                pFb->OnCompositorAcquire();
+
             wl_surface_attach( m_pSurface, oState->pBuffer, 0, 0 );
             wl_surface_damage( m_pSurface, 0, 0, INT32_MAX, INT32_MAX );
             wl_surface_set_opaque_region( m_pSurface, oState->bOpaque ? m_pBackend->GetFullRegion() : nullptr );
@@ -1706,8 +1804,6 @@ namespace gamescope
 
         if ( pBuffer )
         {
-            pWaylandFb->OnCompositorAcquire();
-
             Present(
                 ClipPlane( WaylandPlaneState
                 {
@@ -1724,7 +1820,8 @@ namespace gamescope
                     .pHDRMetadata = pLayer->hdr_metadata_blob,
                     .bOpaque     = pLayer->zpos == g_zposBase,
                     .uFractionalScale = GetScale(),
-                } ) );
+                } ),
+                pWaylandFb );
         }
         else
         {
@@ -2255,9 +2352,10 @@ namespace gamescope
     void CWaylandBackend::DirtyState( bool bForce, bool bForceModeset )
     {
     }
-    bool CWaylandBackend::PollState()
+    bool CWaylandBackend::DispatchEvents( int nTimeoutMs )
     {
-        wl_display_flush( m_pDisplay );
+        if ( wl_display_flush( m_pDisplay ) < 0 && errno != EAGAIN )
+            return false;
 
         if ( wl_display_prepare_read( m_pDisplay ) == 0 )
         {
@@ -2270,17 +2368,29 @@ namespace gamescope
 
             do
             {
-                nRet = poll( &pollfd, 1, 0 );
-            } while ( nRet < 0 && ( errno == EINTR || errno == EAGAIN ) );
+                nRet = poll( &pollfd, 1, nTimeoutMs );
+            } while ( nRet < 0 && ( errno == EINTR || errno == EAGAIN ) && nTimeoutMs == 0 );
 
             if ( nRet > 0 )
-                wl_display_read_events( m_pDisplay );
+            {
+                if ( wl_display_read_events( m_pDisplay ) < 0 )
+                    return false;
+            }
             else
+            {
                 wl_display_cancel_read( m_pDisplay );
+            }
         }
 
-        wl_display_dispatch_pending( m_pDisplay );
+        if ( wl_display_dispatch_pending( m_pDisplay ) < 0 )
+            return false;
 
+        return wl_display_get_error( m_pDisplay ) == 0;
+    }
+
+    bool CWaylandBackend::PollState()
+    {
+        DispatchEvents( 0 );
         return false;
     }
 
