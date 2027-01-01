@@ -1095,3 +1095,161 @@ TEST_CASE("A timed present round-trips through the gamescope protocol", "[presen
   gamescopeSurfaces.erase(surface);
   wl_surface_destroy(appSurface);
 }
+
+namespace {
+struct FlaggedQueueDriver {
+  bool hasGetDeviceQueue2 = true;
+  bool returnNullQueue = false;
+  uint32_t getQueueCalls = 0;
+  uint32_t getQueue2Calls = 0;
+  VkDeviceQueueCreateFlags lastFlags = 0;
+  VkQueue regularQueue = reinterpret_cast<VkQueue>(uintptr_t(0x3101));
+  VkQueue flaggedQueue = reinterpret_cast<VkQueue>(uintptr_t(0x3102));
+} queueDriver;
+
+void VKAPI_CALL mockGetDeviceQueue(VkDevice, uint32_t family, uint32_t index, VkQueue *pQueue) {
+  queueDriver.getQueueCalls++;
+  if (queueDriver.returnNullQueue) {
+    *pQueue = VK_NULL_HANDLE;
+    return;
+  }
+  *pQueue = (family == 0 && index == 0) ? queueDriver.regularQueue : VK_NULL_HANDLE;
+}
+
+void VKAPI_CALL mockGetDeviceQueue2(VkDevice, const VkDeviceQueueInfo2 *pQueueInfo, VkQueue *pQueue) {
+  queueDriver.getQueue2Calls++;
+  queueDriver.lastFlags = pQueueInfo->flags;
+  if (queueDriver.returnNullQueue) {
+    *pQueue = VK_NULL_HANDLE;
+    return;
+  }
+  if (pQueueInfo->queueFamilyIndex == 0 && pQueueInfo->queueIndex == 0) {
+    *pQueue = pQueueInfo->flags ? queueDriver.flaggedQueue : queueDriver.regularQueue;
+  } else {
+    *pQueue = VK_NULL_HANDLE;
+  }
+}
+
+PFN_vkVoidFunction VKAPI_CALL getQueueDeviceProc(VkDevice device, const char *name) {
+  if (std::strcmp(name, "vkGetDeviceProcAddr") == 0)
+    return reinterpret_cast<PFN_vkVoidFunction>(getQueueDeviceProc);
+  if (std::strcmp(name, "vkGetDeviceQueue") == 0)
+    return reinterpret_cast<PFN_vkVoidFunction>(mockGetDeviceQueue);
+  if (std::strcmp(name, "vkGetDeviceQueue2") == 0)
+    return queueDriver.hasGetDeviceQueue2 ? reinterpret_cast<PFN_vkVoidFunction>(mockGetDeviceQueue2) : nullptr;
+  return getDeviceProc(device, name);
+}
+}
+
+TEST_CASE("Device queue dispatch table uses vkGetDeviceQueue2 for non-zero queue flags", "[present_timing_layer][queue_flags]") {
+  const auto instance = reinterpret_cast<VkInstance>(uintptr_t(3001));
+  const auto physicalDevice = reinterpret_cast<VkPhysicalDevice>(uintptr_t(3002));
+  const auto device = reinterpret_cast<VkDevice>(uintptr_t(3003));
+  auto *instanceDispatch = vkroots::tables::InstanceDispatches.create(instance, getInstanceProc, instance, getInstanceProc);
+  REQUIRE(instanceDispatch != nullptr);
+  REQUIRE(vkroots::tables::AssignDispatchTable(physicalDevice, instanceDispatch) != nullptr);
+  struct InstanceCleanup {
+    VkPhysicalDevice physicalDevice;
+    VkInstance instance;
+    ~InstanceCleanup() {
+      vkroots::tables::UnassignDispatchTable(physicalDevice);
+      vkroots::tables::DestroyDispatchTable(instance);
+    }
+  } instanceCleanup{ physicalDevice, instance };
+
+  const float priority = 1.0f;
+
+  SECTION("non-zero queue flags use vkGetDeviceQueue2 and register dispatchable queue") {
+    for (const VkDeviceQueueCreateFlags flags : {
+        VkDeviceQueueCreateFlags(VK_DEVICE_QUEUE_CREATE_INTERNALLY_SYNCHRONIZED_BIT_KHR),
+        VkDeviceQueueCreateFlags(VK_DEVICE_QUEUE_CREATE_PROTECTED_BIT) }) {
+      queueDriver = {};
+      VkDeviceQueueCreateInfo queueCreateInfo{
+        .sType = VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO,
+        .flags = flags,
+        .queueFamilyIndex = 0,
+        .queueCount = 1,
+        .pQueuePriorities = &priority,
+      };
+      VkDeviceCreateInfo createInfo{
+        .sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO,
+        .queueCreateInfoCount = 1,
+        .pQueueCreateInfos = &queueCreateInfo,
+      };
+
+      vkroots::tables::CreateDispatchTable(&createInfo, getQueueDeviceProc, physicalDevice, device);
+      CHECK(queueDriver.getQueueCalls == 0);
+      CHECK(queueDriver.getQueue2Calls == 1);
+      CHECK(queueDriver.lastFlags == flags);
+      CHECK(vkroots::LookupDispatch(queueDriver.flaggedQueue) != nullptr);
+      CHECK(vkroots::LookupDispatch(static_cast<VkQueue>(VK_NULL_HANDLE)) == nullptr);
+
+      VkNegotiateLayerInterface loader{ .sType = LAYER_NEGOTIATE_INTERFACE_STRUCT, .loaderLayerInterfaceVersion = 2 };
+      REQUIRE(vkNegotiateLoaderLayerInterfaceVersion(&loader) == VK_SUCCESS);
+      auto pfnPresent = reinterpret_cast<PFN_vkQueuePresentKHR>(loader.pfnGetDeviceProcAddr(device, "vkQueuePresentKHR"));
+      REQUIRE(pfnPresent != nullptr);
+      presentCalls = failPresent = 0;
+      VkPresentInfoKHR presentInfo{ .sType = VK_STRUCTURE_TYPE_PRESENT_INFO_KHR };
+      CHECK(pfnPresent(queueDriver.flaggedQueue, &presentInfo) == VK_SUCCESS);
+      CHECK(presentCalls == 1);
+
+      vkroots::tables::DestroyDispatchTable(device);
+      CHECK(queueDriver.getQueueCalls == 0);
+      CHECK(queueDriver.getQueue2Calls == 2);
+      CHECK(vkroots::LookupDispatch(queueDriver.flaggedQueue) == nullptr);
+    }
+  }
+
+  SECTION("zero queue flags keep using vkGetDeviceQueue") {
+    queueDriver = {};
+    VkDeviceQueueCreateInfo queueCreateInfo{
+      .sType = VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO,
+      .flags = 0,
+      .queueFamilyIndex = 0,
+      .queueCount = 1,
+      .pQueuePriorities = &priority,
+    };
+    VkDeviceCreateInfo createInfo{
+      .sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO,
+      .queueCreateInfoCount = 1,
+      .pQueueCreateInfos = &queueCreateInfo,
+    };
+
+    vkroots::tables::CreateDispatchTable(&createInfo, getQueueDeviceProc, physicalDevice, device);
+    CHECK(queueDriver.getQueueCalls == 1);
+    CHECK(queueDriver.getQueue2Calls == 0);
+    CHECK(vkroots::LookupDispatch(queueDriver.regularQueue) != nullptr);
+
+    vkroots::tables::DestroyDispatchTable(device);
+    CHECK(queueDriver.getQueueCalls == 2);
+    CHECK(queueDriver.getQueue2Calls == 0);
+    CHECK(vkroots::LookupDispatch(queueDriver.regularQueue) == nullptr);
+  }
+
+  SECTION("missing vkGetDeviceQueue2 falls back and ignores VK_NULL_HANDLE") {
+    queueDriver = {};
+    queueDriver.hasGetDeviceQueue2 = false;
+    queueDriver.returnNullQueue = true;
+    VkDeviceQueueCreateInfo queueCreateInfo{
+      .sType = VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO,
+      .flags = VK_DEVICE_QUEUE_CREATE_INTERNALLY_SYNCHRONIZED_BIT_KHR,
+      .queueFamilyIndex = 0,
+      .queueCount = 1,
+      .pQueuePriorities = &priority,
+    };
+    VkDeviceCreateInfo createInfo{
+      .sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO,
+      .queueCreateInfoCount = 1,
+      .pQueueCreateInfos = &queueCreateInfo,
+    };
+
+    vkroots::tables::CreateDispatchTable(&createInfo, getQueueDeviceProc, physicalDevice, device);
+    CHECK(queueDriver.getQueueCalls == 1);
+    CHECK(queueDriver.getQueue2Calls == 0);
+    CHECK(vkroots::LookupDispatch(static_cast<VkQueue>(VK_NULL_HANDLE)) == nullptr);
+
+    vkroots::tables::DestroyDispatchTable(device);
+    CHECK(queueDriver.getQueueCalls == 2);
+    CHECK(vkroots::LookupDispatch(static_cast<VkQueue>(VK_NULL_HANDLE)) == nullptr);
+  }
+}
