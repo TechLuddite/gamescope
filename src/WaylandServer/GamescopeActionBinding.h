@@ -164,7 +164,7 @@ namespace gamescope::WaylandServer
                 return false;
 
             uint32_t uArmFlags = *m_ouArmFlags;
-            bool bBlockInput = !!( uArmFlags & GAMESCOPE_ACTION_BINDING_ARM_FLAG_NO_BLOCK );
+            bool bBlockInput = !( uArmFlags & GAMESCOPE_ACTION_BINDING_ARM_FLAG_NO_BLOCK );
 
             uint32_t uTriggerFlags = GAMESCOPE_ACTION_BINDING_TRIGGER_FLAG_KEYBOARD;
 

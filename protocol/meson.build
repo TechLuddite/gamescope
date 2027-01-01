@@ -79,6 +79,9 @@ foreach xml : protocols
 		swapchain_client_src = [code, client_header]
 	elif name == 'gamescope-limiter'
 		limiter_client_src = [code, client_header]
+	elif name == 'gamescope-action-binding'
+		action_binding_server_header = server_header
+		action_binding_client_src = [code, client_header]
 	endif
 	protocols_server_src += [code, server_header]
 	protocols_client_src += [code, client_header]

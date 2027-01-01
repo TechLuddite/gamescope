@@ -8,15 +8,16 @@ endforeach
 
 gamescope_tests = executable(
 	'gamescope_tests',
-	unittest_src + ['../src/color_helpers.cpp', '../src/edid.cpp', 'test_color_helpers.cpp', 'test_convar.cpp', 'test_edid.cpp', 'test_focus_placement.cpp', 'test_mangoapp_config.cpp', 'test_mangoapp_control.cpp', 'test_mode_list.cpp', 'test_present_timing_schedule.cpp', 'test_process.cpp', 'test_scanout_transform.cpp', 'test_swapchain_wire.cpp', 'test_upscale.cpp', 'test_utils_commit_queue.cpp', 'test_utils_parsers.cpp', 'test_utils_string.cpp', 'test_utils_vblank_schedule.cpp', 'test_vrclient_detect.cpp', 'test_lilypad_command_thread.cpp', 'test_lilypad_delete_ptr.cpp', 'test_lilypad_display.cpp', 'test_lilypad_rc.cpp', 'test_lilypad_region.cpp'] + swapchain_client_src + limiter_client_src + [swapchain_server_header],
+	unittest_src + ['../src/color_helpers.cpp', '../src/edid.cpp', 'test_action_binding.cpp', 'test_color_helpers.cpp', 'test_convar.cpp', 'test_edid.cpp', 'test_focus_placement.cpp', 'test_mangoapp_config.cpp', 'test_mangoapp_control.cpp', 'test_mode_list.cpp', 'test_present_timing_schedule.cpp', 'test_process.cpp', 'test_scanout_transform.cpp', 'test_swapchain_wire.cpp', 'test_upscale.cpp', 'test_utils_commit_queue.cpp', 'test_utils_parsers.cpp', 'test_utils_string.cpp', 'test_utils_vblank_schedule.cpp', 'test_vrclient_detect.cpp', 'test_lilypad_command_thread.cpp', 'test_lilypad_delete_ptr.cpp', 'test_lilypad_display.cpp', 'test_lilypad_rc.cpp', 'test_lilypad_region.cpp'] + swapchain_client_src + limiter_client_src + action_binding_client_src + [swapchain_server_header, action_binding_server_header],
 	include_directories: [srcdir, sol2_include],
-	dependencies: [catch2_dep, luajit_dep, cap_dep, displayinfo_dep, drm_dep, glm_dep, vulkan_dep, wlroots_dep, dep_wayland, wayland_server, pixman_dep, lilypad_dep],
+	dependencies: [catch2_dep, luajit_dep, cap_dep, displayinfo_dep, drm_dep, glm_dep, vulkan_dep, wlroots_dep, dep_wayland, wayland_server, xkbcommon, pixman_dep, lilypad_dep],
 	cpp_args: gamescope_cpp_args,
 	override_options: lilypad_cpp_std,
 )
 
 reaper_test_helper = executable('reaper_test_helper', 'reaper_test_helper.cpp')
 
+test('action_binding', gamescope_tests, args: ['[action_binding]'])
 test('convar', gamescope_tests, args: ['[convar]'])
 test('lilypad/command_thread', gamescope_tests, args: ['[command_thread]'])
 test('lilypad/delete_ptr', gamescope_tests, args: ['[delete_ptr]'])
