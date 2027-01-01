@@ -40,6 +40,29 @@ test('utils/string', gamescope_tests, args: ['[string]'])
 test('utils/vblank_schedule', gamescope_tests, args: ['[vblank_schedule]'])
 test('vrclient_detect', gamescope_tests, args: ['[vrclient_detect]'])
 
+test_reshade_uniform = executable(
+  'test_reshade_uniform',
+  'test_reshade_uniform.cpp', 'reshade_uniform_stubs.cpp', protocols_server_headers,
+  include_directories : [srcdir, sol2_include, reshade_include],
+  link_whole : gamescope_lib,
+  dependencies : [catch2_dep, gamescope_deps, lilypad_dep],
+  cpp_args : gamescope_cpp_args,
+  override_options : lilypad_cpp_std,
+)
+
+test(
+  'reshade_uniform',
+  test_reshade_uniform,
+  args : ['[reshade_uniform]'],
+  timeout : 300,
+  env : [
+    'VK_LOADER_LAYERS_ENABLE=VK_LAYER_KHRONOS_validation',
+    'VK_LOADER_LAYERS_DISABLE=~implicit~',
+    'GAMESCOPE_FORCE_GENERAL_QUEUE=1',
+    'MANGOHUD=0',
+  ],
+)
+
 if get_option('enable_gamescope_wsi_layer')
 	present_timing_layer_tests = executable(
 		'present_timing_layer_tests',

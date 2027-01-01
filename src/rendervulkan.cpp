@@ -1309,7 +1309,7 @@ std::unique_ptr<CVulkanCmdBuffer> CVulkanDevice::commandBuffer()
 			return nullptr;
 		}
 
-		cmdBuffer = std::make_unique<CVulkanCmdBuffer>(this, rawCmdBuffer, queue(), queueFamily());
+		cmdBuffer = std::make_unique<CVulkanCmdBuffer>(this, rawCmdBuffer, commandPool(), queue(), queueFamily());
 	}
 	else
 	{
@@ -1601,14 +1601,14 @@ void CVulkanDevice::resetCmdBuffers(uint64_t sequence)
 	m_pendingCmdBufs.erase(m_pendingCmdBufs.begin(), ++last);
 }
 
-CVulkanCmdBuffer::CVulkanCmdBuffer(CVulkanDevice *parent, VkCommandBuffer cmdBuffer, VkQueue queue, uint32_t queueFamily)
-	: m_cmdBuffer(cmdBuffer), m_device(parent), m_queue(queue), m_queueFamily(queueFamily)
+CVulkanCmdBuffer::CVulkanCmdBuffer(CVulkanDevice *parent, VkCommandBuffer cmdBuffer, VkCommandPool commandPool, VkQueue queue, uint32_t queueFamily)
+	: m_cmdBuffer(cmdBuffer), m_commandPool(commandPool), m_device(parent), m_queue(queue), m_queueFamily(queueFamily)
 {
 }
 
 CVulkanCmdBuffer::~CVulkanCmdBuffer()
 {
-	m_device->vk.FreeCommandBuffers(m_device->device(), m_device->commandPool(), 1, &m_cmdBuffer);
+	m_device->vk.FreeCommandBuffers(m_device->device(), m_commandPool, 1, &m_cmdBuffer);
 }
 
 void CVulkanCmdBuffer::reset()

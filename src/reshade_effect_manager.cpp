@@ -902,11 +902,9 @@ ReshadeEffectPipeline::~ReshadeEffectPipeline()
     m_device->vk.FreeMemory(m_device->device(), m_bufferMemory, nullptr);
     m_mappedPtr = nullptr;
 
+    // The pool is created without FREE_DESCRIPTOR_SET_BIT. Destroying it frees the sets.
     for (uint32_t i = 0; i < GAMESCOPE_RESHADE_DESCRIPTOR_SET_COUNT; i++)
-    {
-        m_device->vk.FreeDescriptorSets(m_device->device(), m_descriptorPool, 1, &m_descriptorSets[i]);
         m_device->vk.DestroyDescriptorSetLayout(m_device->device(), m_descriptorSetLayouts[i], nullptr);
-    }
 
     m_device->vk.DestroyDescriptorPool(m_device->device(), m_descriptorPool, nullptr);
     m_device->vk.DestroyPipelineLayout(m_device->device(), m_pipelineLayout, nullptr);
@@ -1012,10 +1010,12 @@ bool ReshadeEffectPipeline::init(CVulkanDevice *device, const ReshadeEffectKey &
 			return false;
 		}
 
-        m_cmdBuffer.emplace(device, cmdBuffer, device->generalQueue(), device->generalQueueFamily());
+        m_cmdBuffer.emplace(device, cmdBuffer, device->generalCommandPool(), device->generalQueue(), device->generalQueueFamily());
     }
 
-    // Create Uniform Buffer
+    // reshadefx emits no set 0 binding when the effect has no uniforms.
+    // VkBufferCreateInfo::size must be greater than 0.
+    if (m_module->total_uniform_size != 0)
     {
         VkBufferCreateInfo bufferCreateInfo =
         {
@@ -1277,8 +1277,8 @@ bool ReshadeEffectPipeline::init(CVulkanDevice *device, const ReshadeEffectKey &
         layoutCreateInfo.sType        = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO;
         layoutCreateInfo.pNext        = nullptr;
         layoutCreateInfo.flags        = 0;
-        layoutCreateInfo.bindingCount = 1;
-        layoutCreateInfo.pBindings    = &layoutBinding;
+        layoutCreateInfo.bindingCount = m_module->total_uniform_size != 0 ? 1u : 0u;
+        layoutCreateInfo.pBindings    = m_module->total_uniform_size != 0 ? &layoutBinding : nullptr;
 
         VkResult result = device->vk.CreateDescriptorSetLayout(device->device(), &layoutCreateInfo, nullptr, &m_descriptorSetLayouts[GAMESCOPE_RESHADE_DESCRIPTOR_SET_UBO]);
         if (result != VK_SUCCESS)
@@ -1319,7 +1319,7 @@ bool ReshadeEffectPipeline::init(CVulkanDevice *device, const ReshadeEffectKey &
 
     {
         std::vector<VkDescriptorSetLayoutBinding> layoutBindings;
-        for (uint32_t i = 0; i < m_module->samplers.size(); i++)
+        for (uint32_t i = 0; i < m_module->storages.size(); i++)
         {
             VkDescriptorSetLayoutBinding layoutBinding;
             layoutBinding.binding            = i;
@@ -1367,20 +1367,27 @@ bool ReshadeEffectPipeline::init(CVulkanDevice *device, const ReshadeEffectKey &
     }
 
     {
-        VkDescriptorPoolSize descriptorPoolSizes[] =
+        // descriptorCount must be greater than 0, so omit empty sampler and storage ranges.
+        std::vector<VkDescriptorPoolSize> descriptorPoolSizes =
         {
-            { VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,         uint32_t(GAMESCOPE_RESHADE_DESCRIPTOR_SET_COUNT * 1u) },
-            { VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, uint32_t(GAMESCOPE_RESHADE_DESCRIPTOR_SET_COUNT * m_module->samplers.size()) },
-            { VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,          uint32_t(GAMESCOPE_RESHADE_DESCRIPTOR_SET_COUNT * m_module->storages.size()) },
+            { VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, uint32_t(GAMESCOPE_RESHADE_DESCRIPTOR_SET_COUNT * 1u) },
         };
+        if (m_module->samplers.size() != 0)
+        {
+            descriptorPoolSizes.push_back({ VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, uint32_t(GAMESCOPE_RESHADE_DESCRIPTOR_SET_COUNT * m_module->samplers.size()) });
+        }
+        if (m_module->storages.size() != 0)
+        {
+            descriptorPoolSizes.push_back({ VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, uint32_t(GAMESCOPE_RESHADE_DESCRIPTOR_SET_COUNT * m_module->storages.size()) });
+        }
 
         VkDescriptorPoolCreateInfo descriptorPoolCreateInfo;
         descriptorPoolCreateInfo.sType         = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
         descriptorPoolCreateInfo.pNext         = nullptr;
         descriptorPoolCreateInfo.flags         = 0;
         descriptorPoolCreateInfo.maxSets       = GAMESCOPE_RESHADE_DESCRIPTOR_SET_COUNT;
-        descriptorPoolCreateInfo.poolSizeCount = std::size(descriptorPoolSizes);
-        descriptorPoolCreateInfo.pPoolSizes    = descriptorPoolSizes;
+        descriptorPoolCreateInfo.poolSizeCount = uint32_t(descriptorPoolSizes.size());
+        descriptorPoolCreateInfo.pPoolSizes    = descriptorPoolSizes.data();
 
         VkResult result = device->vk.CreateDescriptorPool(device->device(), &descriptorPoolCreateInfo, nullptr, &m_descriptorPool);
         if (result != VK_SUCCESS)
@@ -1407,26 +1414,37 @@ bool ReshadeEffectPipeline::init(CVulkanDevice *device, const ReshadeEffectKey &
         }
     }
 
+    // maintenance5 is not enabled, so the stage module handle has to be a real shader module.
+    VkShaderModule shaderModule = VK_NULL_HANDLE;
+    {
+        VkShaderModuleCreateInfo shaderModuleInfo =
+        {
+            .sType    = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO,
+            .codeSize = m_module->code.size(),
+            .pCode    = reinterpret_cast<const uint32_t *>(m_module->code.data()),
+        };
+
+        VkResult result = device->vk.CreateShaderModule(device->device(), &shaderModuleInfo, nullptr, &shaderModule);
+        if (result != VK_SUCCESS)
+        {
+            reshade_log.errorf("vkCreateShaderModule failed");
+            return false;
+        }
+    }
+
     // Create Pipelines
 	for (const auto& pass : technique.passes)
 	{
 		reshade_log.infof("Compiling pass: %s", pass.name.c_str());
 
-        VkShaderModuleCreateInfo shaderModuleInfo =
-        {
-            .sType    = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO,
-            .codeSize = m_module->code.size(),
-            .pCode    = reinterpret_cast<uint32_t*>(m_module->code.data()),
-        };
-
 		if (!pass.cs_entry_point.empty())
 		{
             VkPipelineShaderStageCreateInfo shaderStageCreateInfoCompute =
             {
-                .sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,
-                .pNext = &shaderModuleInfo,
-                .stage = VK_SHADER_STAGE_COMPUTE_BIT,
-                .pName = pass.cs_entry_point.c_str(),
+                .sType  = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,
+                .stage  = VK_SHADER_STAGE_COMPUTE_BIT,
+                .module = shaderModule,
+                .pName  = pass.cs_entry_point.c_str(),
             };
 
 			VkComputePipelineCreateInfo pipelineInfo =
@@ -1441,6 +1459,7 @@ bool ReshadeEffectPipeline::init(CVulkanDevice *device, const ReshadeEffectKey &
 			if (result != VK_SUCCESS)
             {
 				reshade_log.errorf("Failed to CreateComputePipelines");
+                device->vk.DestroyShaderModule(device->device(), shaderModule, nullptr);
                 return false;
             }
 
@@ -1508,19 +1527,19 @@ bool ReshadeEffectPipeline::init(CVulkanDevice *device, const ReshadeEffectKey &
 
             VkPipelineShaderStageCreateInfo shaderStageCreateInfoVert;
             shaderStageCreateInfoVert.sType               = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
-            shaderStageCreateInfoVert.pNext               = &shaderModuleInfo;
+            shaderStageCreateInfoVert.pNext               = nullptr;
             shaderStageCreateInfoVert.flags               = 0;
             shaderStageCreateInfoVert.stage               = VK_SHADER_STAGE_VERTEX_BIT;
-            shaderStageCreateInfoVert.module              = VK_NULL_HANDLE;
+            shaderStageCreateInfoVert.module              = shaderModule;
             shaderStageCreateInfoVert.pName               = pass.vs_entry_point.c_str();
             shaderStageCreateInfoVert.pSpecializationInfo = nullptr;
 
             VkPipelineShaderStageCreateInfo shaderStageCreateInfoFrag;
             shaderStageCreateInfoFrag.sType               = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
-            shaderStageCreateInfoFrag.pNext               = &shaderModuleInfo;
+            shaderStageCreateInfoFrag.pNext               = nullptr;
             shaderStageCreateInfoFrag.flags               = 0;
             shaderStageCreateInfoFrag.stage               = VK_SHADER_STAGE_FRAGMENT_BIT;
-            shaderStageCreateInfoFrag.module              = VK_NULL_HANDLE;
+            shaderStageCreateInfoFrag.module              = shaderModule;
             shaderStageCreateInfoFrag.pName               = pass.ps_entry_point.c_str();
             shaderStageCreateInfoFrag.pSpecializationInfo = nullptr;
 
@@ -1659,6 +1678,7 @@ bool ReshadeEffectPipeline::init(CVulkanDevice *device, const ReshadeEffectKey &
 			if (result != VK_SUCCESS)
             {
 				reshade_log.errorf("Failed to vkCreateGraphicsPipelines");
+                device->vk.DestroyShaderModule(device->device(), shaderModule, nullptr);
                 return false;
             }
 
@@ -1666,6 +1686,7 @@ bool ReshadeEffectPipeline::init(CVulkanDevice *device, const ReshadeEffectKey &
         }
 	}
 
+    device->vk.DestroyShaderModule(device->device(), shaderModule, nullptr);
     return true;
 }
 
@@ -1685,7 +1706,8 @@ uint64_t ReshadeEffectPipeline::execute(gamescope::Rc<CVulkanTexture> inImage, g
     CVulkanDevice *device = m_device;
     this->update();
 
-    // Update descriptor sets.
+    // Update descriptor sets. No set 0 write when the effect declared no uniform buffer.
+    if (m_buffer != VK_NULL_HANDLE)
     {
         VkDescriptorBufferInfo bufferInfo =
         {

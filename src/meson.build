@@ -121,7 +121,6 @@ src = [
   'convar_script.cpp',
   'commit.cpp',
   'color_helpers.cpp',
-  'main.cpp',
   'edid.cpp',
   'mode_list_file.cpp',
   'wlserver.cpp',
@@ -150,6 +149,12 @@ lib_lilypad = static_library(
 )
 lilypad_dep = declare_dependency(
   link_whole: lib_lilypad,
+  compile_args: lilypad_cpp_args,
+  include_directories: include_directories('.'),
+)
+# The static archive must not absorb these objects. The final link already
+# pulls liblilypad.a via link_whole, and a second copy fails the link.
+lilypad_compile_dep = declare_dependency(
   compile_args: lilypad_cpp_args,
   include_directories: include_directories('.'),
 )
@@ -223,23 +228,35 @@ gamescope_version = configure_file(
   configuration : gamescope_version_conf
 )
 
-  executable(
-    'gamescope',
-    src, reshade_src, gamescope_version,
-    include_directories : [reshade_include, sol2_include],
-    dependencies: [
-      dep_wayland, dep_x11, dep_xdamage, dep_xcomposite, dep_xrender, dep_xext, dep_xfixes,
-      dep_xxf86vm, dep_xres, glm_dep, drm_dep, wayland_server,
-      xkbcommon, thread_dep, sdl2_dep, wlroots_dep,
-      vulkan_dep, liftoff_dep, dep_xtst, dep_xmu, cap_dep, epoll_dep, pipewire_dep, librt_dep,
-      stb_dep, displayinfo_dep, openvr_dep, dep_xcursor, avif_dep, dep_xi,
-      libdecor_dep, eis_dep, luajit_dep, libinput_dep, pixman_dep, udev_dep, systemd_dep,
-      lilypad_dep,
-    ],
-    install: true,
-    cpp_args: gamescope_cpp_args,
-    override_options: lilypad_cpp_std,
-  )
+gamescope_deps = [
+    dep_wayland, dep_x11, dep_xdamage, dep_xcomposite, dep_xrender, dep_xext, dep_xfixes,
+    dep_xxf86vm, dep_xres, glm_dep, drm_dep, wayland_server,
+    xkbcommon, thread_dep, sdl2_dep, wlroots_dep,
+    vulkan_dep, liftoff_dep, dep_xtst, dep_xmu, cap_dep, epoll_dep, pipewire_dep, librt_dep,
+    stb_dep, displayinfo_dep, openvr_dep, dep_xcursor, avif_dep, dep_xi,
+    libdecor_dep, eis_dep, luajit_dep, libinput_dep, pixman_dep, udev_dep, systemd_dep,
+  ]
+
+# main.cpp stays out so the reshade uniform test can link the same objects.
+gamescope_lib = static_library(
+  'gamescope_static',
+  src, reshade_src, gamescope_version,
+  include_directories : [reshade_include, sol2_include],
+  dependencies : [gamescope_deps, lilypad_compile_dep],
+  cpp_args : gamescope_cpp_args,
+  override_options : lilypad_cpp_std,
+)
+
+executable(
+  'gamescope',
+  'main.cpp', gamescope_version, protocols_server_headers,
+  include_directories : [reshade_include, sol2_include],
+  link_whole : gamescope_lib,
+  dependencies : [gamescope_deps, lilypad_dep],
+  install : true,
+  cpp_args : gamescope_cpp_args,
+  override_options : lilypad_cpp_std,
+)
 
 gamescope_core_src = [
   'convar.cpp',

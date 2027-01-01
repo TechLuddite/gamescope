@@ -49,6 +49,7 @@ protocols = [
 
 protocols_client_src = []
 protocols_server_src = []
+protocols_server_headers = []
 
 foreach xml : protocols
 	name = fs.name(xml).replace('.xml', '')
@@ -81,5 +82,6 @@ foreach xml : protocols
 		limiter_client_src = [code, client_header]
 	endif
 	protocols_server_src += [code, server_header]
+	protocols_server_headers += server_header
 	protocols_client_src += [code, client_header]
 endforeach
