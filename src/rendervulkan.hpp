@@ -1006,8 +1006,14 @@ struct TextureState
 class CVulkanCmdBuffer
 {
 public:
-	CVulkanCmdBuffer(CVulkanDevice *parent, VkCommandBuffer cmdBuffer, VkQueue queue, uint32_t queueFamily);
-	~CVulkanCmdBuffer();
+	CVulkanCmdBuffer(CVulkanDevice *parent, VkCommandBuffer cmdBuffer, VkCommandPool commandPool, VkQueue queue, uint32_t queueFamily)
+		: m_cmdBuffer(cmdBuffer), m_commandPool(commandPool), m_device(parent), m_queue(queue), m_queueFamily(queueFamily)
+	{
+	}
+	~CVulkanCmdBuffer()
+	{
+		m_device->vk.FreeCommandBuffers(m_device->device(), m_commandPool, 1, &m_cmdBuffer);
+	}
 	CVulkanCmdBuffer(const CVulkanCmdBuffer& other) = delete;
 	CVulkanCmdBuffer(CVulkanCmdBuffer&& other) = delete;
 	CVulkanCmdBuffer& operator=(const CVulkanCmdBuffer& other) = delete;
@@ -1041,6 +1047,7 @@ public:
 	void markDirty(CVulkanTexture *image);
 	void insertBarrier(bool flush = false);
 
+	VkCommandPool commandPool() { return m_commandPool; }
 	VkQueue queue() { return m_queue; }
 	uint32_t queueFamily() { return m_queueFamily; }
 
@@ -1056,6 +1063,7 @@ public:
 
 private:
 	VkCommandBuffer m_cmdBuffer;
+	VkCommandPool m_commandPool;
 	CVulkanDevice *m_device;
 
 	VkQueue m_queue;
