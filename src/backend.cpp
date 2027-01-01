@@ -23,40 +23,40 @@ namespace gamescope
     // IBackend
     /////////////
 
-    static IBackend *s_pBackend = nullptr;
+    static std::atomic<IBackend *> s_pBackend = nullptr;
 
     IBackend *IBackend::Get()
     {
-        return s_pBackend;
+        return s_pBackend.load( std::memory_order_acquire );
     }
 
     bool IBackend::Set( IBackend *pBackend )
     {
-        if ( s_pBackend )
+        if ( IBackend *pOldBackend = s_pBackend.exchange( nullptr, std::memory_order_acq_rel ) )
         {
-            delete s_pBackend;
-            s_pBackend = nullptr;
+            delete pOldBackend;
         }
 
         if ( pBackend )
         {
-            s_pBackend = pBackend;
-            if ( !s_pBackend->Init() )
+            s_pBackend.store( pBackend, std::memory_order_release );
+            if ( !pBackend->Init() )
             {
                 if ( g_bAllowDeferredBackend )
                 {
-                    s_pBackend = new CDeferredBackend( pBackend );
-                    if ( !s_pBackend->Init() )
+                    IBackend *pDeferred = new CDeferredBackend( pBackend );
+                    s_pBackend.store( pDeferred, std::memory_order_release );
+                    if ( !pDeferred->Init() )
                     {
-                        delete s_pBackend;
-                        s_pBackend = nullptr;
+                        s_pBackend.store( nullptr, std::memory_order_release );
+                        delete pDeferred;
                         return false;
                     }
                 }
                 else
                 {
-                    delete s_pBackend;
-                    s_pBackend = nullptr;
+                    s_pBackend.store( nullptr, std::memory_order_release );
+                    delete pBackend;
                     return false;
                 }
             }

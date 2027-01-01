@@ -2081,6 +2081,9 @@ void finish_drm(struct drm_t *drm)
 	drm->planes.clear();
 	drm->crtcs.clear();
 	drm->connectors.clear();
+	drm->pPrimaryPlane = nullptr;
+	drm->pCRTC = nullptr;
+	drm->pConnector = nullptr;
 
 
 	// Signal the page-flip handler thread to exit and join it so it won't be

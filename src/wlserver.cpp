@@ -519,6 +519,10 @@ static void wlserver_touch_associate_connector(struct wlserver_touch *touch)
 	//  - if its bus is USB, it can be associated to an external monitor.
 	// This isn't perfect, but we can't rely on the physical sizes reported by both devices,
 	// because it's not uncommon for touchscreens to report wildly incorrect sizes.
+	gamescope::IBackend *pBackend = GetBackend();
+	if ( !pBackend )
+		return;
+
 	gamescope::IBackendConnector* connector = nullptr;
 	struct libinput_device *lidev = wlr_libinput_get_device_handle(&touch->wlr->base);
 	struct udev_device *dev = libinput_device_get_udev_device(lidev);
@@ -527,10 +531,10 @@ static void wlserver_touch_associate_connector(struct wlserver_touch *touch)
 		const char *subsystem = udev_device_get_subsystem(parent);
 		if (subsystem) {
 			if (strcmp( subsystem, "i2c" ) == 0 || strcmp( subsystem, "spi" ) == 0) {
-				connector = GetBackend()->GetConnector(gamescope::GAMESCOPE_SCREEN_TYPE_INTERNAL);
+				connector = pBackend->GetConnector(gamescope::GAMESCOPE_SCREEN_TYPE_INTERNAL);
 				break;
 			} else if (strcmp( subsystem, "usb" ) == 0) {
-				connector = GetBackend()->GetConnector(gamescope::GAMESCOPE_SCREEN_TYPE_EXTERNAL);
+				connector = pBackend->GetConnector(gamescope::GAMESCOPE_SCREEN_TYPE_EXTERNAL);
 				break;
 			}
 		}
@@ -1231,7 +1235,8 @@ static void gamescope_swapchain_set_hdr_metadata( struct wl_client *client, stru
 		infoframe.max_cll = max_cll;
 		infoframe.max_fall = max_fall;
 
-		wl_info->swapchain_feedback->hdr_metadata_blob = GetBackend()->CreateBackendBlob( metadata );
+		if ( gamescope::IBackend *pBackend = GetBackend() )
+			wl_info->swapchain_feedback->hdr_metadata_blob = pBackend->CreateBackendBlob( metadata );
 	}
 }
 
@@ -1448,14 +1453,18 @@ static void gamescope_control_take_screenshot( struct wl_client *client, struct 
 
 static void gamescope_control_display_sleep( struct wl_client *client, struct wl_resource *resource, uint32_t display_type_flags, uint32_t flags )
 {
+	gamescope::IBackend *pBackend = GetBackend();
+	if ( !pBackend )
+		return;
+
 	if ( flags & ( GAMESCOPE_CONTROL_DISPLAY_SLEEP_FLAGS_SLEEP | GAMESCOPE_CONTROL_DISPLAY_SLEEP_FLAGS_WAKE ) )
 	{
 		const bool sleep = !!( flags & GAMESCOPE_CONTROL_DISPLAY_SLEEP_FLAGS_SLEEP );
 		if ( display_type_flags & GAMESCOPE_CONTROL_DISPLAY_TYPE_FLAGS_EXTERNAL_DISPLAY )
-			GetBackend()->SleepScreen( gamescope::GAMESCOPE_SCREEN_TYPE_EXTERNAL, sleep );
+			pBackend->SleepScreen( gamescope::GAMESCOPE_SCREEN_TYPE_EXTERNAL, sleep );
 
 		if ( display_type_flags & GAMESCOPE_CONTROL_DISPLAY_TYPE_FLAGS_INTERNAL_DISPLAY )
-			GetBackend()->SleepScreen( gamescope::GAMESCOPE_SCREEN_TYPE_INTERNAL, sleep );
+			pBackend->SleepScreen( gamescope::GAMESCOPE_SCREEN_TYPE_INTERNAL, sleep );
 	}
 }
 
@@ -1630,7 +1639,8 @@ static const struct gamescope_control_interface gamescope_control_impl = {
 
 static uint32_t get_conn_display_info_flags()
 {
-	gamescope::IBackendConnector *pConn = GetBackend()->GetCurrentConnector();
+	gamescope::IBackend *pBackend = GetBackend();
+	gamescope::IBackendConnector *pConn = pBackend ? pBackend->GetCurrentConnector() : nullptr;
 
 	if ( !pConn )
 		return 0;
@@ -1650,7 +1660,8 @@ void wlserver_send_gamescope_control( wl_resource *control )
 {
 	assert( wlserver_is_command_thread() );
 
-	gamescope::IBackendConnector *pConn = GetBackend()->GetCurrentConnector();
+	gamescope::IBackend *pBackend = GetBackend();
+	gamescope::IBackendConnector *pConn = pBackend ? pBackend->GetCurrentConnector() : nullptr;
 	if ( !pConn )
 		return;
 
@@ -1927,17 +1938,34 @@ void wlserver_refresh_cycle( struct wlr_surface *surface, uint64_t refresh_cycle
 #if HAVE_SESSION
 bool wlsession_active()
 {
-	return wlserver.wlr.session->active;
+	return wlserver.bSessionActive.load( std::memory_order_acquire );
 }
 
 static void handle_session_active( struct wl_listener *listener, void *data )
 {
+	const bool bActive = wlserver.wlr.session->active;
+	wlserver.bSessionActive.store( bActive, std::memory_order_release );
+
 	// Releases delivered while another VT owns input never reach us.
-	if ( !wlserver.wlr.session->active )
+	if ( !bActive )
 		wlserver.mapPressedHotkeyKeys.clear();
 
-	GetBackend()->DirtyState( wlserver.wlr.session->active, wlserver.wlr.session->active );
-	wl_log.infof( "Session %s", wlserver.wlr.session->active ? "resumed" : "paused" );
+	if ( gamescope::IBackend *pBackend = GetBackend() )
+		pBackend->DirtyState( bActive, bActive );
+	wl_log.infof( "Session %s", bActive ? "resumed" : "paused" );
+}
+
+static void handle_session_destroy( struct wl_listener *listener, void *data )
+{
+	wlserver.bSessionActive.store( false, std::memory_order_release );
+	if ( wlserver.wlr.device )
+	{
+		wl_list_remove( &wlserver.wlr.device_change_listener.link );
+		wlserver.wlr.device = nullptr;
+	}
+	wl_list_remove( &wlserver.session_active.link );
+	wl_list_remove( &wlserver.session_destroy.link );
+	wlserver.wlr.session = nullptr;
 }
 #endif
 
@@ -2055,8 +2083,13 @@ static bool wlsession_create( void ) {
 		return false;
 	}
 
+	wlserver.bSessionActive.store( wlserver.wlr.session->active, std::memory_order_release );
+
 	wlserver.session_active.notify = handle_session_active;
 	wl_signal_add( &wlserver.wlr.session->events.active, &wlserver.session_active );
+
+	wlserver.session_destroy.notify = handle_session_destroy;
+	wl_signal_add( &wlserver.wlr.session->events.destroy, &wlserver.session_destroy );
 #endif
 
 	return true;
@@ -2082,7 +2115,8 @@ bool wlsession_init( void ) {
 
 static void kms_device_handle_change( struct wl_listener *listener, void *data )
 {
-	GetBackend()->DirtyState();
+	if ( gamescope::IBackend *pBackend = GetBackend() )
+		pBackend->DirtyState();
 	wl_log.infof( "Got change event for KMS device" );
 
 	nudge_steamcompmgr();
@@ -2129,9 +2163,10 @@ void wlsession_close_kms()
 		if ( wlserver.wlr.device )
 		{
 			wl_list_remove( &wlserver.wlr.device_change_listener.link );
+			if ( wlserver.wlr.session )
+				wlr_session_close_file( wlserver.wlr.session, wlserver.wlr.device );
+			wlserver.wlr.device = nullptr;
 		}
-		wlr_session_close_file( wlserver.wlr.session, wlserver.wlr.device );
-		wlserver.wlr.device = nullptr;
 	} );
 }
 
@@ -3121,7 +3156,17 @@ void wlserver_run(void)
 	// Stays on the main thread, as it is also the process name.
 	pthread_setname_np( pthread_self(), "gamescope-wl" );
 
-	s_WaylandWaiter.AddWaitable( wlserver.wayland_display );
+	// Gate Wayland event dispatch on g_bShutdownWLServer so signals tearing down
+	// the process group (including Xwayland) don't dispatch client disconnects
+	// and trigger wlroots to restart Xwayland during shutdown.
+	lilypad::CFunctionWaitable waylandWaitable{
+		wlserver.wayland_display->GetFD(),
+		[] {
+			if ( !g_bShutdownWLServer )
+				wlserver.wayland_display->OnPollIn();
+		}
+	};
+	s_WaylandWaiter.AddWaitable( &waylandWaitable );
 
 	wlserver.bWaylandServerRunning = true;
 	wlserver.bWaylandServerRunning.notify_all();
@@ -3132,12 +3177,24 @@ void wlserver_run(void)
 			break;
 
 		// Off the Wayland thread, which others call into holding m_mutActiveConnectors.
-		if ( wlserver.physical_cursor_move.exchange( false ) && GetBackend() )
-			GetBackend()->NotifyPhysicalInput( gamescope::InputType::Mouse );
+		if ( !g_bShutdownWLServer && wlserver.physical_cursor_move.exchange( false ) )
+		{
+			if ( gamescope::IBackend *pBackend = GetBackend() )
+				pBackend->NotifyPhysicalInput( gamescope::InputType::Mouse );
+		}
 	}
+
+	g_bShutdownWLServer = true;
+	s_WaylandWaiter.RemoveWaitable( &waylandWaitable );
 
 	wlserver.bWaylandServerRunning = false;
 	wlserver.bWaylandServerRunning.notify_all();
+
+#if HAVE_LIBEIS
+	// Stop the EIS thread before destroying g_InputServer or letting the backend tear down.
+	g_LibEisWaiter.Shutdown();
+	g_InputServer = nullptr;
+#endif
 
 	wlserver_emit_and_wait( []
 	{
@@ -3165,9 +3222,9 @@ void wlserver_run(void)
 		}
 	} );
 
-#if HAVE_LIBEIS
-	g_InputServer = nullptr;
-#endif
+	wlserver.bWaylandServerStopped = true;
+	wlserver.bWaylandServerStopped.notify_all();
+	wlserver.bWaylandServerRunning.notify_all();
 
 	// Released when steamcompmgr closes.
 	std::unique_lock<std::mutex> xwayland_server_guard(g_SteamCompMgrXWaylandServerMutex);
@@ -3198,7 +3255,11 @@ void wlserver_run(void)
 
 #if HAVE_SESSION
 		if ( wlserver.wlr.session )
+		{
 			wl_list_remove( &wlserver.session_active.link );
+			wl_list_remove( &wlserver.session_destroy.link );
+			wlserver.wlr.session = nullptr;
+		}
 #endif
 
 		wlserver_destroy_display();
@@ -3209,6 +3270,11 @@ void wlserver_shutdown()
 {
 	g_bShutdownWLServer = true;
 	s_WaylandWaiter.Nudge();
+}
+
+void wlserver_wait_stopped()
+{
+	wlserver.bWaylandServerStopped.wait( false );
 }
 
 void wlserver_keyboardfocus( struct wlr_surface *surface, bool bConstrain )
@@ -3418,6 +3484,9 @@ std::pair<int, int> wlserver_get_surface_extent( struct wlr_surface *pSurface )
 bool ShouldDrawCursor();
 void wlserver_oncursorevent()
 {
+	if ( g_bShutdownWLServer )
+		return;
+
 	// Don't repaint if we would use a nested cursor.
 	if ( !ShouldDrawCursor() )
 		return;
@@ -4223,7 +4292,11 @@ void wlserver_touchmotion( double x, double y, int touch_id, uint32_t time, bool
 		trackpad_dx = tx - wlserver.mouse_surface_cursorx;
 		trackpad_dy = ty - wlserver.mouse_surface_cursory;
 
-		gamescope::TouchClickMode eMode = GetBackend()->GetTouchClickMode();
+		gamescope::IBackend *pBackend = GetBackend();
+		if ( g_bShutdownWLServer || !pBackend )
+			return;
+
+		gamescope::TouchClickMode eMode = pBackend->GetTouchClickMode();
 
 		if ( eMode == gamescope::TouchClickModes::Passthrough )
 		{
@@ -4283,7 +4356,11 @@ void wlserver_touchdown( double x, double y, int touch_id, uint32_t time, gamesc
 		tx *= focusedWindowScaleX;
 		ty *= focusedWindowScaleY;
 
-		gamescope::TouchClickMode eMode = GetBackend()->GetTouchClickMode();
+		gamescope::IBackend *pBackend = GetBackend();
+		if ( g_bShutdownWLServer || !pBackend )
+			return;
+
+		gamescope::TouchClickMode eMode = pBackend->GetTouchClickMode();
 
 		if ( eMode == gamescope::TouchClickModes::Passthrough )
 		{

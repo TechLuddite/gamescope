@@ -168,7 +168,8 @@ namespace gamescope
 
                 case EIS_EVENT_POINTER_MOTION:
                 {
-                    GetBackend()->NotifyPhysicalInput( InputType::Mouse );
+                    if ( gamescope::IBackend *pBackend = GetBackend() )
+                        pBackend->NotifyPhysicalInput( InputType::Mouse );
 
                     wlserver_emit( [flDx = eis_event_pointer_get_dx( pEisEvent ), flDy = eis_event_pointer_get_dy( pEisEvent ), uTime = ++s_uSequence]
                     {
@@ -179,7 +180,8 @@ namespace gamescope
 
                 case EIS_EVENT_POINTER_MOTION_ABSOLUTE:
                 {
-                    GetBackend()->NotifyPhysicalInput( InputType::Mouse );
+                    if ( gamescope::IBackend *pBackend = GetBackend() )
+                        pBackend->NotifyPhysicalInput( InputType::Mouse );
 
                     wlserver_emit( [flX = eis_event_pointer_get_absolute_x( pEisEvent ), flY = eis_event_pointer_get_absolute_y( pEisEvent ), uTime = ++s_uSequence]
                     {

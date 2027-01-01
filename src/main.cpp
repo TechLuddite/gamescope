@@ -488,6 +488,7 @@ void ShutdownGamescope()
 {
 	g_bRun = false;
 
+	wlserver_shutdown();
 	nudge_steamcompmgr();
 }
 

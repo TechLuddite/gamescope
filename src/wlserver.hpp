@@ -219,6 +219,8 @@ struct wlserver_t {
 	} output_info;
 
 	struct wl_listener session_active;
+	struct wl_listener session_destroy;
+	std::atomic<bool> bSessionActive = { false };
 	struct wl_listener new_input_method;
 
 	struct wlr_xdg_shell *xdg_shell;
@@ -241,6 +243,7 @@ struct wlserver_t {
 	std::unordered_map< uint32_t, std::vector<wl_resource*> > app_perf_requests;
 
 	std::atomic<bool> bWaylandServerRunning = { false };
+	std::atomic<bool> bWaylandServerStopped = { false };
 
     // Share one single keymap and state between all connected physical keyboards
     struct wlr_keyboard_group *keyboard_group;
@@ -379,6 +382,7 @@ void wlserver_refresh_cycle( struct wlr_surface *surface, uint64_t refresh_cycle
 void wlserver_app_presented( uint32_t app_id, uint64_t frametime_ns );
 
 void wlserver_shutdown();
+void wlserver_wait_stopped();
 
 void wlserver_send_gamescope_control( wl_resource *control );
 

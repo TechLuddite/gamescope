@@ -1057,7 +1057,10 @@ struct global_focus_t : public focus_t
 	{
 		gamescope::IBackendConnector *pConnector = this->pVirtualConnector.get();
 		if ( !pConnector )
-			pConnector = GetBackend()->GetCurrentConnector();
+		{
+			gamescope::IBackend *pBackend = GetBackend();
+			pConnector = pBackend ? pBackend->GetCurrentConnector() : nullptr;
+		}
 
 		if ( pConnector )
 		{
@@ -1071,7 +1074,8 @@ struct global_focus_t : public focus_t
 std::unordered_map<gamescope::VirtualConnectorKey_t, global_focus_t> g_VirtualConnectorFocuses;
 global_focus_t *GetCurrentFocus()
 {
-	uint64_t ulKey = GetBackend()->GetCurrentConnector() ? GetBackend()->GetCurrentConnector()->GetVirtualConnectorKey() : 0;
+	gamescope::IBackend *pBackend = GetBackend();
+	uint64_t ulKey = ( pBackend && pBackend->GetCurrentConnector() ) ? pBackend->GetCurrentConnector()->GetVirtualConnectorKey() : 0;
 
 	auto iter = g_VirtualConnectorFocuses.find( ulKey );
 	if ( iter != g_VirtualConnectorFocuses.end() )
@@ -1082,7 +1086,8 @@ global_focus_t *GetCurrentFocus()
 
 global_focus_t *GetCurrentMouseFocus()
 {
-	uint64_t ulKey = GetBackend()->GetCurrentMouseConnector() ? GetBackend()->GetCurrentMouseConnector()->GetVirtualConnectorKey() : 0;
+	gamescope::IBackend *pBackend = GetBackend();
+	uint64_t ulKey = ( pBackend && pBackend->GetCurrentMouseConnector() ) ? pBackend->GetCurrentMouseConnector()->GetVirtualConnectorKey() : 0;
 
 	auto iter = g_VirtualConnectorFocuses.find( ulKey );
 	if ( iter != g_VirtualConnectorFocuses.end() )
@@ -8710,13 +8715,19 @@ steamcompmgr_exit(void)
 		}
 	}
 
+	// Stop Wayland event dispatch and EIS input before tearing down focus state
+	// and the backend so input/session callbacks cannot race with backend destruction.
+	// The Lilypad command thread remains alive until steamcompmgr releases
+	// g_SteamCompMgrXWaylandServerMutex, so finish_drm()->wlsession_close_kms()
+	// can still release the KMS device cleanly.
+	wlserver_shutdown();
+	wlserver_wait_stopped();
+
 	g_VirtualConnectorFocuses.clear();
 
 	vulkan_present_wait_shutdown();
 
-    gamescope::IBackend::Set( nullptr );
-
-    wlserver_shutdown();
+	gamescope::IBackend::Set( nullptr );
 }
 
 [[noreturn]] static int

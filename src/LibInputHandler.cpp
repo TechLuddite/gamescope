@@ -110,7 +110,8 @@ namespace gamescope
                     double flDx = libinput_event_pointer_get_dx( pPointerEvent );
                     double flDy = libinput_event_pointer_get_dy( pPointerEvent );
 
-                    GetBackend()->NotifyPhysicalInput( InputType::Mouse );
+                    if ( gamescope::IBackend *pBackend = GetBackend() )
+                        pBackend->NotifyPhysicalInput( InputType::Mouse );
 
                     wlserver_emit( [flDx, flDy, uTime = ++s_uSequence] { wlserver_mousemotion( flDx, flDy, uTime ); } );
                 }
@@ -123,7 +124,8 @@ namespace gamescope
                     double flX = libinput_event_pointer_get_absolute_x( pPointerEvent );
                     double flY = libinput_event_pointer_get_absolute_y( pPointerEvent );
 
-                    GetBackend()->NotifyPhysicalInput( InputType::Mouse );
+                    if ( gamescope::IBackend *pBackend = GetBackend() )
+                        pBackend->NotifyPhysicalInput( InputType::Mouse );
 
                     wlserver_emit( [flX, flY, uTime = ++s_uSequence] { wlserver_mousewarp( flX, flY, uTime, true ); } );
                 }
