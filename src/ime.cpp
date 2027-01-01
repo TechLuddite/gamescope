@@ -320,6 +320,10 @@ static bool try_type_keysym(struct wlserver_input_method *ime, xkb_keysym_t keys
 	struct wlr_keyboard *keyboard = ime->manager->server->wlr.virtual_keyboard_device;
 
 	struct xkb_keymap *keymap = keyboard->keymap;
+	if (keymap == nullptr) {
+		return false;
+	}
+
 	xkb_keycode_t min_keycode = xkb_keymap_min_keycode(keymap);
 	xkb_keycode_t max_keycode = xkb_keymap_max_keycode(keymap);
 	for (xkb_keycode_t keycode = min_keycode; keycode <= max_keycode; keycode++) {

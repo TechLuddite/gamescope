@@ -21,6 +21,7 @@
 #include "WaylandServer/Reshade.h"
 #include "WaylandServer/GamescopeActionBinding.h"
 #include "WaylandServer/GamescopeLimiter.h"
+#include "Utils/Keymap.h"
 #include <Lilypad/Wayland/Utils/WaylandDisplay.h>
 
 #include "wlr_begin.hpp"
@@ -378,13 +379,22 @@ static void wlserver_handle_modifiers(struct wl_listener *listener, void *data)
 	bump_input_counter();
 }
 
+// A keyboard whose keymap could not be set has no xkb_state to look the sym up in.
+static xkb_keysym_t wlserver_keyboard_get_keysym( struct wlr_keyboard *pKeyboard, xkb_keycode_t keycode )
+{
+	if ( !pKeyboard->xkb_state )
+		return XKB_KEY_NoSymbol;
+
+	return xkb_state_key_get_one_sym( pKeyboard->xkb_state, keycode );
+}
+
 static void wlserver_handle_key(struct wl_listener *listener, void *data)
 {
 	struct wlr_keyboard *keyboard = &wlserver.keyboard_group->keyboard;
 	struct wlr_keyboard_key_event *event = (struct wlr_keyboard_key_event *) data;
 
 	xkb_keycode_t keycode = event->keycode + 8;
-	xkb_keysym_t keysym = xkb_state_key_get_one_sym(keyboard->xkb_state, keycode);
+	xkb_keysym_t keysym = wlserver_keyboard_get_keysym( keyboard, keycode );
 
 #if HAVE_SESSION
 	if (wlserver.wlr.session && event->state == WL_KEYBOARD_KEY_STATE_PRESSED && keysym >= XKB_KEY_XF86Switch_VT_1 && keysym <= XKB_KEY_XF86Switch_VT_12) {
@@ -2470,8 +2480,19 @@ static void wlserver_update_keymap()
 		rules.variant = strVariant.c_str();
 	}
 
-	struct xkb_context *context = xkb_context_new(XKB_CONTEXT_NO_FLAGS);
-	struct xkb_keymap *keymap = xkb_keymap_new_from_names(context, &rules, XKB_KEYMAP_COMPILE_NO_FLAGS);
+	// We are usually installed with CAP_SYS_NICE, which makes libxkbcommon's secure_getenv
+	// hide HOME and XDG_CONFIG_HOME, and with them the user's own layouts.
+	struct xkb_context *context = xkb_context_new(XKB_CONTEXT_NO_SECURE_GETENV);
+	struct xkb_keymap *keymap = context ? xkb_keymap_new_from_names(context, &rules, XKB_KEYMAP_COMPILE_NO_FLAGS) : nullptr;
+
+	if ( !keymap && !wlserver.keyboard_group->keyboard.keymap )
+	{
+		// There is no current layout to keep at startup, and a group without a keymap
+		// has no xkb_state to translate keys with.
+		wl_log.errorf( "Failed to compile keymap for layout \"%s\", falling back to the default layout",
+			rules.layout ? rules.layout : "" );
+		keymap = gamescope::CompileDefaultKeymap();
+	}
 
 	if ( keymap )
 	{
@@ -2482,11 +2503,15 @@ static void wlserver_update_keymap()
 		for ( struct wlserver_keyboard *pKeyboard : s_Keyboards )
 			wlserver_set_keyboard_keymap( pKeyboard->wlr, keymap );
 	}
-	else
+	else if ( wlserver.keyboard_group->keyboard.keymap )
 	{
 		// Unsetting the keymap would leave the group without an xkb_state to translate keys with.
 		wl_log.errorf( "Failed to compile keymap for layout \"%s\", keeping the current layout",
 			rules.layout ? rules.layout : "" );
+	}
+	else
+	{
+		wl_log.errorf( "Failed to compile the default keymap, keys will not be translated" );
 	}
 
 	xkb_keymap_unref( keymap );
@@ -3270,7 +3295,7 @@ bool wlserver_process_hotkeys( wlr_keyboard *keyboard, uint32_t key, bool press 
 	// Remember the sym at press time so a release erases exactly what the press inserted.
 	if ( press )
 	{
-		xkb_keysym_t keysym = xkb_state_key_get_one_sym( keyboard->xkb_state, keycode );
+		xkb_keysym_t keysym = wlserver_keyboard_get_keysym( keyboard, keycode );
 		wlserver.mapPressedHotkeyKeys[ { keyboard, keycode } ] = NormalizeKeysymForHotkey( keysym );
 	}
 	else
