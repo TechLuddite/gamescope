@@ -187,7 +187,7 @@ namespace gamescope
 
 			// If we need to offset for our draw more than half of our vblank, something is very wrong.
 			// Clamp our max time to half of the vblank if we can.
-			ulNewRollingDrawTime = std::min( ulNewRollingDrawTime, ulRefreshInterval - ulRedZone );
+			ulNewRollingDrawTime = VBlank::ClampRollingDrawTime( ulNewRollingDrawTime, ulRefreshInterval, ulRedZone );
 
 			// If this is not a pre-emptive re-arming, then update
 			// the rolling internal max draw time for next time.

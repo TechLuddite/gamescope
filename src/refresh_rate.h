@@ -1,12 +1,23 @@
 #pragma once
 
 #include <cstdint>
+#include <optional>
 
 namespace gamescope
 {
+    inline constexpr int32_t kMaxRefreshRateHz = 1'000;
+
     constexpr int32_t ConvertHztomHz( int32_t nRefreshHz )
     {
         return nRefreshHz * 1'000;
+    }
+
+    constexpr std::optional<int32_t> TryConvertRefreshRateHztomHz( int32_t nRefreshHz )
+    {
+        if ( nRefreshHz < 0 || nRefreshHz > kMaxRefreshRateHz )
+            return std::nullopt;
+
+        return ConvertHztomHz( nRefreshHz );
     }
 
     constexpr int32_t ConvertmHzToHz( int32_t nRefreshmHz )

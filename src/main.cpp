@@ -468,6 +468,18 @@ static int parse_integer(const char *str, const char *optionName)
 	}
 }
 
+static int parse_refresh_rate(const char *str, const char *optionName)
+{
+	int nRefreshHz = parse_integer( str, optionName );
+	auto oRefreshmHz = gamescope::TryConvertRefreshRateHztomHz( nRefreshHz );
+	if ( !oRefreshmHz )
+	{
+		fprintf( stderr, "gamescope: invalid value for --%s, must be between 0 and %d\n", optionName, gamescope::kMaxRefreshRateHz );
+		exit(1);
+	}
+	return *oRefreshmHz;
+}
+
 static float parse_float(const char *str, const char *optionName)
 {
 	auto result = gamescope::Parse<float>(str);
@@ -744,12 +756,7 @@ int main(int argc, char **argv)
 				g_nNestedHeight = parse_integer( optarg, "nested-height" );
 				break;
 			case 'r':
-				g_nNestedRefresh = gamescope::ConvertHztomHz( parse_integer( optarg, "nested-refresh" ) );
-				if ( g_nNestedRefresh < 0 )
-				{
-					fprintf( stderr, "gamescope: invalid value for --nested-refresh, must be >= 0\n" );
-					exit(1);
-				}
+				g_nNestedRefresh = parse_refresh_rate( optarg, "nested-refresh" );
 				break;
 			case 'W':
 				g_nPreferredOutputWidth = parse_integer( optarg, "output-width" );
@@ -758,7 +765,7 @@ int main(int argc, char **argv)
 				g_nPreferredOutputHeight = parse_integer( optarg, "output-height" );
 				break;
 			case 'o':
-				g_nNestedUnfocusedRefresh = gamescope::ConvertHztomHz( parse_integer( optarg, "nested-unfocused-refresh" ) );
+				g_nNestedUnfocusedRefresh = parse_refresh_rate( optarg, "nested-unfocused-refresh" );
 				break;
 			case 'm':
 				g_flMaxWindowScale = parse_float( optarg, "max-scale" );

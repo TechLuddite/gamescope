@@ -28,6 +28,12 @@ namespace gamescope
             bool bRateOverride = false;
         };
 
+        inline uint64_t ClampRollingDrawTime( uint64_t ulRollingDrawTime, uint64_t ulInterval, uint64_t ulRedZone )
+        {
+            const uint64_t ulMaxDrawTime = ulInterval > ulRedZone ? ulInterval - ulRedZone : 0;
+            return std::min( ulRollingDrawTime, ulMaxDrawTime );
+        }
+
         inline uint64_t LastTarget( const VBlankScheduleTime &lastSchedule, uint64_t ulInterval )
         {
             // Do not retain several cycles of old draw lead when the rate increases.

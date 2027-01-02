@@ -182,3 +182,14 @@ TEST_CASE("High nested rates bound a draw lead longer than one interval", "[vbla
 	REQUIRE(next.ulTargetVBlank == 1'001'000'000);
 	REQUIRE(next.ulScheduledWakeupPoint == 1'000'000'000);
 }
+
+TEST_CASE("Rolling draw time clamp does not underflow when interval is shorter than red zone", "[vblank_schedule]") {
+	constexpr uint64_t kRedZone = 1'650'000;
+	// 1000 Hz (1.00 ms) and 750 Hz (1.33 ms) are shorter than the 1.65 ms red zone.
+	REQUIRE(VBlank::ClampRollingDrawTime(3'000'000, 1'000'000, kRedZone) == 0);
+	REQUIRE(VBlank::ClampRollingDrawTime(3'000'000, 1'333'333, kRedZone) == 0);
+	REQUIRE(VBlank::ClampRollingDrawTime(3'000'000, kRedZone, kRedZone) == 0);
+	// 240 Hz (4.17 ms) and 60 Hz (16.67 ms) preserve normal draw clamping.
+	REQUIRE(VBlank::ClampRollingDrawTime(3'000'000, 4'166'667, kRedZone) == 2'516'667);
+	REQUIRE(VBlank::ClampRollingDrawTime(3'000'000, 16'666'667, kRedZone) == 3'000'000);
+}
